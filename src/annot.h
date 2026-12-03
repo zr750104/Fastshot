@@ -14,6 +14,7 @@ enum class Tool {
     Text,
     Badge,        // 手順を示す番号入りの丸
     Wipe,         // スクリーンショット自体を白く塗りつぶして消す
+    Mosaic,       // 範囲の画像を粗いマス目にして隠す
     EraseStroke,  // 触れたところだけ消す
     EraseObject,  // オブジェクト単位で消す
 };
@@ -51,6 +52,18 @@ inline int EffectiveWidth(int width, Tool t)
     return width;
 }
 
+// 筆圧（0〜65535 で保持）を線幅の倍率にする。中くらいの筆圧でスライダーどおりの太さ。
+// 値は 16 ビットで持つので、ペンが返す段階をそのまま失わずに使える。
+constexpr double kPressureMin = 0.2;
+constexpr double kPressureMax = 1.8;
+inline double PressureScale(WORD p) { return kPressureMin + (kPressureMax - kPressureMin) * p / 65535.0; }
+
+// ペンの傾き（0〜90 度）を線幅の倍率にする。
+// 鉛筆を寝かせたときのように、傾けるほど太くなる。60 度で最大。
+constexpr double kTiltGain    = 1.0;   // 最大で 1 + kTiltGain 倍
+constexpr double kTiltFullDeg = 60.0;
+inline double TiltScale(BYTE deg) { return 1.0 + kTiltGain * std::min(1.0, deg / kTiltFullDeg); }
+
 // 消しゴムで開けた穴。図形やテキストを部分的に消すのに使う。
 // 描画時にこの円を切り抜くので、形そのものは変えずに済む。
 struct Hole {
@@ -64,6 +77,8 @@ struct Annot {
     POINT              a     = {};   // Arrow / Rect の始点、Text の左上
     POINT              b     = {};   // Arrow / Rect の終点
     std::vector<POINT> pts;          // Pen の軌跡
+    std::vector<WORD>  prs;          // Pen の筆圧 0〜65535（pts と同じ数。空なら使わない）
+    std::vector<BYTE>  tlt;          // Pen の傾き 0〜90 度（同上）
     COLORREF           color = RGB(255, 60, 60);
     int                width = 3;
     int                size  = 20;   // Text の文字サイズ
@@ -71,7 +86,47 @@ struct Annot {
     std::wstring       text;
     SIZE               ext   = {};   // Text の実測サイズ（画像座標）
     std::vector<Hole>  holes;        // 部分的に消された箇所
+    bool               grow  = false; // 画像の外へ広げてよいか（Outside がオンのとき作ったもの）
 };
+
+// 筆圧付き・傾き付きの線か
+inline bool HasPressure(const Annot& an)
+{
+    return an.tool == Tool::Pen && !an.prs.empty() && an.prs.size() == an.pts.size();
+}
+inline bool HasTilt(const Annot& an)
+{
+    return an.tool == Tool::Pen && !an.tlt.empty() && an.tlt.size() == an.pts.size();
+}
+inline bool HasVariableWidth(const Annot& an) { return HasPressure(an) || HasTilt(an); }
+
+// i 番目の点での線幅の倍率（筆圧 × 傾き）
+inline double StrokeScaleAt(const Annot& an, size_t i)
+{
+    double s = 1.0;
+    if (HasPressure(an)) s *= PressureScale(an.prs[i]);
+    if (HasTilt(an))     s *= TiltScale(an.tlt[i]);
+    return s;
+}
+
+// 筆圧・傾きを考えたときの最大の線幅（当たり判定や描き直し範囲に使う）
+inline int MaxStrokeWidth(const Annot& an)
+{
+    // 実際に記録された筆圧・傾きのうち一番太いところで見積もる
+    double top = 1.0;
+    if (HasVariableWidth(an)) {
+        top = 0.0;
+        for (size_t i = 0; i < an.pts.size(); ++i) top = std::max(top, StrokeScaleAt(an, i));
+    }
+    return (int)(EffectiveWidth(an.width, an.tool) * top + 0.999);
+}
+
+// モザイクの 1 マスの大きさ（画像座標）。表示倍率では変えないので、画面と保存結果が同じになる。
+// 細かすぎると元の文字が読めてしまうので、10px より小さくしない。
+inline int MosaicBlock(int width) { return std::max(10, width * 4); }
+
+// モザイクの元にする画像（32bpp・上から下の並び）。描く直前に編集画面が設定する。
+void SetMosaicSource(const void* bits, int w, int h);
 
 // 注釈用フォントを作る（描画と実測で同じものを使う）
 HFONT MakeAnnotFont(int size);

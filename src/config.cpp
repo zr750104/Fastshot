@@ -1,4 +1,5 @@
 #include "config.h"
+#include <cwchar>
 #include <shlobj.h>
 
 // 既知フォルダのパスを取得するヘルパ
@@ -73,6 +74,12 @@ void LoadConfig(Config& cfg)
 
     cfg.penWidth = std::clamp((int)GetPrivateProfileIntW(L"pen", L"width", cfg.penWidth, ini.c_str()), 1, 32);
     cfg.textSize = std::clamp((int)GetPrivateProfileIntW(L"pen", L"textSize", cfg.textSize, ini.c_str()), 8, 96);
+    {
+        wchar_t pc[32] = {};
+        GetPrivateProfileStringW(L"pen", L"pressureCurve", L"", pc, 32, ini.c_str());
+        const double v = pc[0] ? _wtof(pc) : cfg.pressureCurve;
+        cfg.pressureCurve = (v > 0.0) ? std::clamp(v, 0.3, 3.0) : 1.0;   // 極端な値は丸める
+    }
 }
 
 static void WriteInt(const wchar_t* sec, const wchar_t* key, int v, const std::wstring& ini)
@@ -103,6 +110,11 @@ void SaveConfig(const Config& cfg)
     WriteInt(L"pen", L"b", GetBValue(cfg.penColor), ini);
     WriteInt(L"pen", L"width", cfg.penWidth, ini);
     WriteInt(L"pen", L"textSize", cfg.textSize, ini);
+    {
+        wchar_t pc[32];
+        swprintf(pc, 32, L"%.2f", cfg.pressureCurve);
+        WritePrivateProfileStringW(L"pen", L"pressureCurve", pc, ini.c_str());
+    }
 }
 
 std::wstring HotkeyToString(UINT mods, UINT vk)

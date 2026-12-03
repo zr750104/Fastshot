@@ -1,6 +1,14 @@
 // FastShot - 共通ヘッダ
 #pragma once
 
+// Windows 10 の API（ペン入力など）を使う。MSVC の既定と揃える。
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef WINVER
+#define WINVER 0x0A00
+#endif
+
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 

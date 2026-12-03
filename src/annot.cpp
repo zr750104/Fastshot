@@ -94,6 +94,159 @@ static void DrawHighlight(HDC dc, const Annot& an, double scale, int offX, int o
     m.Reset();
 }
 
+
+// ---------------------------------------------------------------- GDI+（なめらかな線）
+// 筆圧・傾きで太さが変わる線は、GDI だと太さが 1px 刻みになり段差が出る。
+// GDI+ なら小数の太さとアンチエイリアスで描けるので、細かな筆圧の差がそのまま出る。
+// Windows 標準の gdiplus.dll を実行時に読み込む（無ければ GDI で描く）。
+namespace gp {
+typedef int  (WINAPI *Startup_t)(ULONG_PTR*, const void*, void*);
+typedef int  (WINAPI *CreateFromHDC_t)(HDC, void**);
+typedef int  (WINAPI *DeleteGraphics_t)(void*);
+typedef int  (WINAPI *SetMode_t)(void*, int);
+typedef int  (WINAPI *CreatePen1_t)(DWORD, float, int, void**);
+typedef int  (WINAPI *DeletePen_t)(void*);
+typedef int  (WINAPI *SetPenWidth_t)(void*, float);
+typedef int  (WINAPI *SetPenCap_t)(void*, int);
+typedef int  (WINAPI *DrawLine_t)(void*, void*, float, float, float, float);
+typedef int  (WINAPI *FillEllipse_t)(void*, void*, float, float, float, float);
+typedef int  (WINAPI *CreateBrush_t)(DWORD, void**);
+typedef int  (WINAPI *DeleteBrush_t)(void*);
+
+struct StartupInput { UINT32 ver; void* cb; BOOL noThread; BOOL noCodecs; };
+
+static bool             ready = false, tried = false;
+static CreateFromHDC_t  CreateFromHDC;
+static DeleteGraphics_t DeleteGraphics;
+static SetMode_t        SetSmoothingMode, SetPixelOffsetMode;
+static CreatePen1_t     CreatePen1;
+static DeletePen_t      DelPen;     // DeletePen も windowsx.h のマクロと衝突する
+static SetPenWidth_t    SetPenWidth;
+static SetPenCap_t      SetPenStartCap, SetPenEndCap;
+static DrawLine_t       DrawLine;
+static FillEllipse_t    FillEllipse;
+static CreateBrush_t    CreateSolidFill;
+static DeleteBrush_t    DelBrush;   // DeleteBrush は windowsx.h のマクロと衝突するため別名
+
+static bool Load()
+{
+    if (tried) return ready;
+    tried = true;
+    // Windows のシステムフォルダからだけ読む（exe と同じ場所に置かれた偽物を読まないため）
+    HMODULE m = LoadLibraryExW(L"gdiplus.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!m) return false;
+    auto P = [m](const char* n) { return (void*)GetProcAddress(m, n); };
+    Startup_t startup   = (Startup_t)P("GdiplusStartup");
+    CreateFromHDC       = (CreateFromHDC_t)P("GdipCreateFromHDC");
+    DeleteGraphics      = (DeleteGraphics_t)P("GdipDeleteGraphics");
+    SetSmoothingMode    = (SetMode_t)P("GdipSetSmoothingMode");
+    SetPixelOffsetMode  = (SetMode_t)P("GdipSetPixelOffsetMode");
+    CreatePen1          = (CreatePen1_t)P("GdipCreatePen1");
+    DelPen              = (DeletePen_t)P("GdipDeletePen");
+    SetPenWidth         = (SetPenWidth_t)P("GdipSetPenWidth");
+    SetPenStartCap      = (SetPenCap_t)P("GdipSetPenStartCap");
+    SetPenEndCap        = (SetPenCap_t)P("GdipSetPenEndCap");
+    DrawLine            = (DrawLine_t)P("GdipDrawLine");
+    FillEllipse         = (FillEllipse_t)P("GdipFillEllipse");
+    CreateSolidFill     = (CreateBrush_t)P("GdipCreateSolidFill");
+    DelBrush            = (DeleteBrush_t)P("GdipDeleteBrush");
+    if (!startup || !CreateFromHDC || !DeleteGraphics || !SetSmoothingMode ||
+        !SetPixelOffsetMode || !CreatePen1 || !DelPen || !SetPenWidth ||
+        !SetPenStartCap || !SetPenEndCap || !DrawLine || !FillEllipse ||
+        !CreateSolidFill || !DelBrush) return false;
+
+    ULONG_PTR token = 0;
+    StartupInput in = { 1, nullptr, FALSE, FALSE };
+    ready = (startup(&token, &in, nullptr) == 0);   // 0 = Ok。終了処理はプロセス終了に任せる
+    return ready;
+}
+
+// 定数（GDI+ の列挙値）
+constexpr int SmoothingModeAntiAlias = 4;
+constexpr int PixelOffsetModeHalf    = 4;
+constexpr int UnitPixel              = 2;
+constexpr int LineCapRound           = 2;
+} // namespace gp
+
+static DWORD ToArgb(COLORREF c)
+{
+    return 0xFF000000u | ((DWORD)GetRValue(c) << 16) | ((DWORD)GetGValue(c) << 8) | GetBValue(c);
+}
+
+// 太さが点ごとに変わる線を、区間ごとに丸い端でつないで描く。
+// 座標は小数のまま扱い、細かな太さの差を潰さない。
+static void DrawVariableStroke(HDC dc, const Annot& an, double scale, int offX, int offY)
+{
+    const double base = EffectiveWidth(an.width, an.tool) * scale;
+    auto X = [&](size_t i) { return (float)(an.pts[i].x * scale + offX); };
+    auto Y = [&](size_t i) { return (float)(an.pts[i].y * scale + offY); };
+
+    if (gp::Load()) {
+        void* g = nullptr;
+        if (gp::CreateFromHDC(dc, &g) == 0 && g) {
+            gp::SetSmoothingMode(g, gp::SmoothingModeAntiAlias);
+            gp::SetPixelOffsetMode(g, gp::PixelOffsetModeHalf);
+            if (an.pts.size() == 1) {
+                void* br = nullptr;
+                if (gp::CreateSolidFill(ToArgb(an.color), &br) == 0 && br) {
+                    const float d = (float)std::max(1.0, base * StrokeScaleAt(an, 0));
+                    gp::FillEllipse(g, br, X(0) - d / 2, Y(0) - d / 2, d, d);
+                    gp::DelBrush(br);
+                }
+            } else {
+                void* pen = nullptr;
+                if (gp::CreatePen1(ToArgb(an.color), 1.0f, gp::UnitPixel, &pen) == 0 && pen) {
+                    gp::SetPenStartCap(pen, gp::LineCapRound);
+                    gp::SetPenEndCap(pen, gp::LineCapRound);
+                    for (size_t i = 1; i < an.pts.size(); ++i) {
+                        const double s = (StrokeScaleAt(an, i - 1) + StrokeScaleAt(an, i)) / 2.0;
+                        gp::SetPenWidth(pen, (float)std::max(0.5, base * s));
+                        gp::DrawLine(g, pen, X(i - 1), Y(i - 1), X(i), Y(i));
+                    }
+                    gp::DelPen(pen);
+                }
+            }
+            gp::DeleteGraphics(g);
+            return;
+        }
+    }
+
+    // GDI+ が使えない環境では 1px 刻みの太さで描く
+    if (an.pts.size() == 1) {
+        const int r = std::max(1, (int)lround(base * StrokeScaleAt(an, 0) / 2.0));
+        const POINT p = Tx(an.pts[0], scale, offX, offY);
+        HBRUSH br = CreateSolidBrush(an.color);
+        HGDIOBJ ob = SelectObject(dc, br);
+        HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, p.x - r, p.y - r, p.x + r + 1, p.y + r + 1);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(br);
+        return;
+    }
+    HPEN pen = nullptr;
+    HGDIOBJ op = nullptr;
+    int curW = -1;
+    for (size_t i = 1; i < an.pts.size(); ++i) {
+        const double s = (StrokeScaleAt(an, i - 1) + StrokeScaleAt(an, i)) / 2.0;
+        const int sw = std::max(1, (int)lround(base * s));
+        if (sw != curW) {
+            HPEN np = MakeRoundPen(sw, an.color);
+            HGDIOBJ prev = SelectObject(dc, np);
+            if (!op) op = prev;
+            if (pen) DeleteObject(pen);
+            pen = np;
+            curW = sw;
+        }
+        const POINT a = Tx(an.pts[i - 1], scale, offX, offY);
+        const POINT b = Tx(an.pts[i], scale, offX, offY);
+        MoveToEx(dc, a.x, a.y, nullptr);
+        LineTo(dc, b.x, b.y);
+    }
+    if (op) SelectObject(dc, op);
+    if (pen) DeleteObject(pen);
+}
+
 // a-b を対角とする矩形に内接する輪郭を作る。
 // Ellipse は 48 分割の楕円、Star は 12 本の棘を持つ爆発マーク。
 std::vector<POINT> ShapeOutline(const Annot& an)
@@ -131,6 +284,72 @@ std::vector<POINT> ShapeOutline(const Annot& an)
     return pts;
 }
 
+
+// ---------------------------------------------------------------- モザイク
+static const BYTE* g_mosBits = nullptr;
+static int         g_mosW = 0, g_mosH = 0;
+
+void SetMosaicSource(const void* bits, int w, int h)
+{
+    g_mosBits = (const BYTE*)bits;
+    g_mosW = w;
+    g_mosH = h;
+}
+
+// 範囲をマス目に分け、マスごとに元画像の平均色で塗る。
+// 平均色を小さな画像に入れてから、ぼかさずに引き伸ばして描く。
+static void DrawMosaic(HDC dc, const Annot& an, double scale, int offX, int offY)
+{
+    if (!g_mosBits || g_mosW <= 0 || g_mosH <= 0) return;
+
+    RECT r = { std::min(an.a.x, an.b.x), std::min(an.a.y, an.b.y),
+               std::max(an.a.x, an.b.x), std::max(an.a.y, an.b.y) };
+    const RECT img = { 0, 0, g_mosW, g_mosH };
+    if (!IntersectRect(&r, &r, &img)) return;   // 画像の外は隠すものが無い
+
+    const int B  = MosaicBlock(an.width);
+    const int nx = (r.right - r.left + B - 1) / B;
+    const int ny = (r.bottom - r.top + B - 1) / B;
+    if (nx <= 0 || ny <= 0) return;
+
+    Dib small;
+    if (!CreateDib32(nx, ny, small)) return;
+    BYTE* dst = (BYTE*)small.bits;
+    for (int by = 0; by < ny; ++by) {
+        for (int bx = 0; bx < nx; ++bx) {
+            const int x0 = r.left + bx * B, y0 = r.top + by * B;
+            const int x1 = std::min((int)r.right, x0 + B), y1 = std::min((int)r.bottom, y0 + B);
+            unsigned long long sb = 0, sg = 0, sr = 0, n = 0;
+            for (int y = y0; y < y1; ++y) {
+                const BYTE* row = g_mosBits + ((size_t)y * g_mosW + x0) * 4;
+                for (int x = x0; x < x1; ++x, row += 4) { sb += row[0]; sg += row[1]; sr += row[2]; ++n; }
+            }
+            BYTE* q = dst + ((size_t)by * nx + bx) * 4;
+            if (n) { q[0] = (BYTE)(sb / n); q[1] = (BYTE)(sg / n); q[2] = (BYTE)(sr / n); }
+            q[3] = 255;
+        }
+    }
+    GdiFlush();
+
+    HDC sdc = CreateCompatibleDC(nullptr);
+    if (sdc) {
+        HGDIOBJ old = SelectObject(sdc, small.bmp);
+        // 範囲の外にはみ出した端のマスは切り落とす
+        const POINT c0 = Tx({ r.left, r.top }, scale, offX, offY);
+        const POINT c1 = Tx({ r.right, r.bottom }, scale, offX, offY);
+        const POINT g1 = Tx({ r.left + nx * B, r.top + ny * B }, scale, offX, offY);
+        SaveDC(dc);
+        IntersectClipRect(dc, c0.x, c0.y, c1.x, c1.y);
+        const int oldMode = SetStretchBltMode(dc, COLORONCOLOR);   // ぼかさずに引き伸ばす
+        StretchBlt(dc, c0.x, c0.y, g1.x - c0.x, g1.y - c0.y, sdc, 0, 0, nx, ny, SRCCOPY);
+        SetStretchBltMode(dc, oldMode);
+        RestoreDC(dc, -1);
+        SelectObject(sdc, old);
+        DeleteDC(sdc);
+    }
+    small.Reset();
+}
+
 static void DrawAnnotCore(HDC dc, const Annot& an, double scale, int offX, int offY)
 {
     const int w = std::max(1, (int)lround(EffectiveWidth(an.width, an.tool) * scale));
@@ -140,8 +359,17 @@ static void DrawAnnotCore(HDC dc, const Annot& an, double scale, int offX, int o
         DrawHighlight(dc, an, scale, offX, offY);
         break;
 
+    case Tool::Mosaic:
+        DrawMosaic(dc, an, scale, offX, offY);
+        break;
+
     case Tool::Wipe:
     case Tool::Pen: {
+        // 筆圧・傾きで太さが変わる線
+        if (HasVariableWidth(an) && !an.pts.empty()) {
+            DrawVariableStroke(dc, an, scale, offX, offY);
+            break;
+        }
         if (an.pts.size() < 2) {
             // 点を打っただけの場合は小さな丸を描く
             if (an.pts.size() == 1) {
@@ -392,7 +620,7 @@ static RECT RawRect(const Annot& an)
 RECT AnnotBounds(const Annot& an)
 {
     RECT r = RawRect(an);
-    const int ew = EffectiveWidth(an.width, an.tool);
+    const int ew = MaxStrokeWidth(an);
     const int m = (an.tool == Tool::Text) ? 12 : ew * 3 + 24;
     InflateRect(&r, m, m);
     return r;
@@ -405,7 +633,7 @@ RECT AnnotExtent(const Annot& an)
         InflateRect(&r, 2, 2);
     } else {
         // 線幅の半分 + 矢じりのぶんだけ広げる
-        const int ew = EffectiveWidth(an.width, an.tool);
+        const int ew = MaxStrokeWidth(an);
         const int m = ew / 2 + 2 + (an.tool == Tool::Arrow ? (int)(ew * 2.3) : 0);
         InflateRect(&r, m, m);
     }
@@ -439,7 +667,7 @@ bool AnnotHitTest(const Annot& an, POINT p, double tol)
     // すでに消してある穴の中なら、そこには何も残っていない
     if (InHoles(an, p)) return false;
 
-    const double r = tol + EffectiveWidth(an.width, an.tool) / 2.0 + 1.0;
+    const double r = tol + MaxStrokeWidth(an) / 2.0 + 1.0;
 
     switch (an.tool) {
     case Tool::Pen:
@@ -481,6 +709,7 @@ bool AnnotHitTest(const Annot& an, POINT p, double tol)
         const double dx = (double)(p.x - an.a.x), dy = (double)(p.y - an.a.y);
         return std::sqrt(dx * dx + dy * dy) <= BadgeRadius(an.width) + tol;
     }
+    case Tool::Mosaic:
     case Tool::Text: {
         RECT q = RawRect(an);
         InflateRect(&q, (int)tol, (int)tol);
@@ -529,6 +758,7 @@ bool AnnotErasedAway(const Annot& an)
             if (alive(o[i], o[(i + 1) % o.size()])) return false;
         return true;
     }
+    case Tool::Mosaic:
     case Tool::Badge:
     case Tool::Text: {
         const RECT q = RawRect(an);
@@ -563,22 +793,35 @@ std::vector<Annot> EraseFromStroke(const Annot& an, POINT center, double r)
         return out;
     }
 
-    const double rr = r + EffectiveWidth(an.width, an.tool) / 2.0;
+    const double rr = r + MaxStrokeWidth(an) / 2.0;
+    const bool withPrs = HasPressure(an);
+    const bool withTlt = HasTilt(an);
     std::vector<POINT> run;
+    std::vector<WORD>  runPrs;
+    std::vector<BYTE>  runTlt;
     bool removedAny = false;
 
     auto flush = [&]() {
         if (run.empty()) return;
         Annot a = an;
         a.pts = run;
+        a.prs = withPrs ? runPrs : std::vector<WORD>();
+        a.tlt = withTlt ? runTlt : std::vector<BYTE>();
         out.push_back(a);
         run.clear();
+        runPrs.clear();
+        runTlt.clear();
     };
 
-    for (const POINT& p : an.pts) {
+    for (size_t i = 0; i < an.pts.size(); ++i) {
+        const POINT& p = an.pts[i];
         const double dx = (double)(p.x - center.x), dy = (double)(p.y - center.y);
         if (std::sqrt(dx * dx + dy * dy) <= rr) { removedAny = true; flush(); }
-        else                                     run.push_back(p);
+        else {
+            run.push_back(p);
+            if (withPrs) runPrs.push_back(an.prs[i]);
+            if (withTlt) runTlt.push_back(an.tlt[i]);
+        }
     }
     flush();
 

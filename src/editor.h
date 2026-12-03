@@ -60,20 +60,27 @@ private:
     int  HitButton(POINT pt) const;
     void OnButton(int id);
     void ShowContextMenu(POINT clientPt);   // 右クリックでツールバーと同じ項目を出す
+    void OnShapeButton(POINT pt);           // 図形ボタン（押した位置で動きが変わる）
 
     // 画像座標 <-> クライアント座標。画像座標は負値も許す（枠外）。
     POINT ClientToImage(POINT pt) const;      // 描画可能範囲へ丸める
     POINT ClientToImageRaw(POINT pt) const;   // 丸めない
     POINT ImageToClient(POINT pt) const;
-    RECT  SheetRect() const;                 // 描画可能範囲（画像座標）
+    RECT  SheetRect() const;                 // 広げられる限界（画像座標）
+    // 実際に描ける範囲（画像座標）。skipIndex の注釈は範囲の計算から除く。
+    RECT  DrawableRect(int skipIndex = -1) const;
     bool  InSheet(POINT clientPt) const;
     RECT  OutputRect() const;                // 出力画像の範囲（画像座標）
     RECT  ContentRect() const;               // 表示・スクロールの対象範囲（画像座標）
     RECT  ImageRectToClient(const RECT& r) const;
 
-    void BeginText(POINT clientPt);
+    void BeginText(POINT clientPt);          // 新しく置く
+    void BeginTextEdit(int index);           // すでに置いたものを直す
+    void OpenTextBox(POINT clientPt, int sizePx, const wchar_t* initial);
     void CommitText();
     void CancelText();
+    int  TextHitIndex(POINT clientPt) const; // その位置にあるテキスト（無ければ -1）
+    int  GrabHitIndex(POINT clientPt) const; // 手のひらでつかめる注釈（無ければ -1）
 
     bool BuildBitmap(Dib& out);
     void SyncClipboard();
@@ -86,12 +93,14 @@ private:
 
     // やり直し（消しゴムで形が変わるため、操作前の状態を丸ごと控える）
     void PushHistory();
+    bool Busy() const;   // 操作の途中か（このあいだは Undo/Redo しない）
     void Undo();
     void Redo();
     int  NextBadgeNumber() const;
 
     // 消しゴム
     double EraserRadius() const;
+    double CursorRadius() const;   // カーソルの円の半径（消しゴム・ペン共通）
     void   ApplyErase(POINT imgPt);
     void   InvalidateEraserCursor();
 
@@ -106,6 +115,8 @@ private:
     Dib     img_;
     HDC     imgDC_  = nullptr;
     HGDIOBJ imgOld_ = nullptr;
+    Dib     mosaicSrc_;              // モザイクの元（Wipe を反映した画像）
+    void    PrepareMosaicSource();
 
     HDC     backDC_  = nullptr;
     HBITMAP backBmp_ = nullptr;
@@ -143,6 +154,7 @@ private:
     double rzoomBase_  = 1.0;        // 押した時点の倍率
 
     Tool               tool_ = Tool::None;
+    Tool               shapeTool_ = Tool::Arrow;   // 図形ボタンで最後に選んだ図形
     std::vector<Annot> annots_;
     std::vector<std::vector<Annot>> history_;
     std::vector<std::vector<Annot>> redo_;
@@ -171,6 +183,14 @@ private:
 
     HWND  edit_ = nullptr;
     POINT editClientPt_ = {};
+    int   editIndex_ = -1;      // 編集中の注釈（-1 なら新規）
+
+    // 手のひらツールで注釈（文字・図形・番号）をつかんで動かす
+    bool  movingAnnot_ = false;
+    bool  moveMoved_  = false;  // 実際に動いたか（動かなければ編集に入る）
+    int   moveIndex_  = -1;
+    POINT moveStart_  = {};     // つかんだ位置（画像座標）
+    Annot moveOrig_;            // つかんだ時点の形（ここから位置だけずらす）
 
     HICON   iconSmall_ = nullptr;
     HICON   iconBig_   = nullptr;
@@ -183,7 +203,25 @@ private:
     HCURSOR curArrow_  = nullptr;
     HCURSOR curHand_   = nullptr;    // 手のひらツール中のカーソル
 
-    bool         frame_ = false;   // 画像のまわりに枠を付けるか
+    // ペンタブレットの「ペン/消しゴム切り替え」ボタン
+    bool    penEraser_        = false;      // ペン側から消しゴムに切り替わっているか
+    Tool    toolBeforeEraser_ = Tool::Pen;  // 消しゴムにする前のツール（戻す先）
+    void    SetPenEraser(bool on);
+
+    // 筆圧
+    double  penPressure_    = -1.0;   // 直近のペンの筆圧 0〜1（-1 なら不明）
+    double  penTilt_        = -1.0;   // 直近のペンの傾き 0〜90 度（-1 なら不明）
+    bool    strokePressure_ = false;  // 描いている線が筆圧付きか
+    bool    strokeTilt_     = false;  // 描いている線が傾き付きか
+    void    AddStrokePoint(POINT ip);
+    void    FlattenStrokePressure();  // 直線にしたとき筆圧・傾きを平均でそろえる
+    void    ToggleEraser();
+    bool    penRestore_ = false;      // ペンを戻したとき元のツールに戻すか
+    void    FinishMove(bool allowEdit);
+    void    HideCursorCircle();
+
+    bool         frame_   = false; // 画像のまわりに枠を付けるか
+    bool         outside_ = false; // キャプチャの外にも描けるようにするか
     std::wstring status_;
     std::wstring savedPath_;
     bool         dirty_ = false;

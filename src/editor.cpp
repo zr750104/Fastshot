@@ -44,7 +44,9 @@ static const COLORREF kCanvasBg      = RGB(94, 94, 94);
 
 // ---- ボタン定義 ---------------------------------------------
 enum { E_NEW = 1, E_HAND, E_PEN, E_MARK, E_ERASE, E_DEL, E_WIPE, E_ARROW, E_BOX, E_CIRCLE, E_STAR,
-       E_TEXT, E_BADGE, E_FRAME, E_UNDO, E_REDO, E_SAVE, E_SAVEAS, E_COPY };
+       E_TEXT, E_BADGE, E_OUT, E_FRAME, E_UNDO, E_REDO, E_SAVE, E_SAVEAS, E_COPY, E_SHAPE,
+       E_MOSAIC };
+static const int E_CLOSE       = 79;    // ウィンドウを閉じる（右クリックメニュー専用）
 static const int E_FIT         = 80;    // ウィンドウに合わせる（右クリックメニュー専用）
 static const int E_ZOOM100     = 81;    // 原寸（同上）
 static const int E_WIDTH       = 90;    // 線の太さスライダー
@@ -63,12 +65,11 @@ static const BtnDef kBtnDefs[] = {
     { E_ERASE, L"Eraser" },
     { E_DEL,   L"Delete" },
     { E_WIPE,  L"Wipe"   },
-    { E_ARROW, L"Arrow"  },
-    { E_BOX,    L"Box"    },
-    { E_CIRCLE, L"Circle" },
-    { E_STAR,   L"Star"   },
+    { E_MOSAIC, L"Mosaic" },
+    { E_SHAPE, L"Shape"  },   // Arrow / Box / Circle / Star をまとめたボタン
     { E_TEXT,   L"Text"   },
     { E_BADGE,  L"Number" },
+    { E_OUT,    L"Outside" },
     { E_FRAME,  L"Frame"  },
     { E_UNDO,   L"Undo"    },
     { E_REDO,   L"Redo"    },
@@ -77,6 +78,28 @@ static const BtnDef kBtnDefs[] = {
     { E_COPY,   L"Copy"    },
 };
 static const int kBtnCount = (int)(sizeof(kBtnDefs) / sizeof(kBtnDefs[0]));
+
+// 図形ツールに対応するボタン番号（図形でなければ 0）
+static int ShapeBtnId(Tool t)
+{
+    switch (t) {
+    case Tool::Arrow:   return E_ARROW;
+    case Tool::Rect:    return E_BOX;
+    case Tool::Ellipse: return E_CIRCLE;
+    case Tool::Star:    return E_STAR;
+    default:            return 0;
+    }
+}
+
+static const wchar_t* ShapeLabel(Tool t)
+{
+    switch (t) {
+    case Tool::Rect:    return L"Box";
+    case Tool::Ellipse: return L"Circle";
+    case Tool::Star:    return L"Star";
+    default:            return L"Arrow";
+    }
+}
 
 static const wchar_t* BtnLabel(int id)
 {
@@ -195,6 +218,31 @@ void IconHand(HDC dc, const Grid& g, COLORREF c)
     }
 }
 
+// Outside: キャプチャの外にも描けるようにする。
+// 内側の実線がキャプチャ範囲、外側の破線が広げられる範囲。
+void IconOutside(HDC dc, const Grid& g, COLORREF c)
+{
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+
+    HPEN dash = CreatePen(PS_DOT, 1, c);
+    HGDIOBJ op = SelectObject(dc, dash);
+    Rectangle(dc, g.X(2), g.Y(3), g.X(22), g.Y(21));
+    SelectObject(dc, op);
+    DeleteObject(dash);
+
+    HPEN solid = CreatePen(PS_SOLID, g.W(2.0), c);
+    op = SelectObject(dc, solid);
+    Rectangle(dc, g.X(8), g.Y(9), g.X(16), g.Y(15));
+    SelectObject(dc, op);
+    DeleteObject(solid);
+
+    SelectObject(dc, ob);
+
+    // 内から外へ伸びる線（外にも描けることを示す）
+    Line(dc, g, 13, 13, 20, 6, 1.8, c);
+    Tri(dc, g, 21.5, 4.5, 17.5, 5.5, 20.5, 8.5, c);
+}
+
 // Frame: 画像のまわりに付ける枠
 void IconFrame(HDC dc, const Grid& g, COLORREF c)
 {
@@ -268,6 +316,20 @@ void IconDelete(HDC dc, const Grid& g, COLORREF c)
 
     Line(dc, g, 8, 9, 16, 15, 2.2, c);
     Line(dc, g, 16, 9, 8, 15, 2.2, c);
+}
+
+// Mosaic: 市松模様のマス目
+void IconMosaic(HDC dc, const Grid& g, COLORREF c)
+{
+    HBRUSH dark  = CreateSolidBrush(c);
+    HBRUSH light = CreateSolidBrush(RGB(160, 160, 160));
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) {
+            RECT r = { g.X(4 + x * 4), g.Y(4 + y * 4), g.X(8 + x * 4), g.Y(8 + y * 4) };
+            FillRect(dc, &r, ((x + y) % 2) ? light : dark);
+        }
+    DeleteObject(light);
+    DeleteObject(dark);
 }
 
 // Wipe: 写真そのものを白く塗って消す。額縁を白い帯が横切る。
@@ -450,12 +512,14 @@ void DrawIcon(HDC dc, int id, const Grid& g, COLORREF c)
     case E_ERASE: IconEraser(dc, g, c); break;
     case E_DEL:   IconDelete(dc, g, c); break;
     case E_WIPE:  IconWipe(dc, g, c);   break;
+    case E_MOSAIC: IconMosaic(dc, g, c); break;
     case E_ARROW: IconArrow(dc, g, c); break;
     case E_BOX:    IconBox(dc, g, c);    break;
     case E_CIRCLE: IconCircle(dc, g, c); break;
     case E_STAR:   IconStar(dc, g, c);   break;
     case E_TEXT:  IconText(dc, g, c);  break;
     case E_BADGE: IconBadge(dc, g, c); break;
+    case E_OUT:   IconOutside(dc, g, c); break;
     case E_FRAME: IconFrame(dc, g, c); break;
     case E_UNDO:  IconUndo(dc, g, c);  break;
     case E_REDO:  IconRedo(dc, g, c);  break;
@@ -632,6 +696,7 @@ void Editor::Destroy()
 
     if (imgDC_)  { SelectObject(imgDC_, imgOld_); DeleteDC(imgDC_); imgDC_ = nullptr; }
     img_.Reset();
+    mosaicSrc_.Reset();
     if (backDC_) { SelectObject(backDC_, backOld_); DeleteDC(backDC_); backDC_ = nullptr; }
     if (backBmp_) { DeleteObject(backBmp_); backBmp_ = nullptr; }
     if (labelFont_) { DeleteObject(labelFont_); labelFont_ = nullptr; }
@@ -668,6 +733,15 @@ void Editor::Open(HBITMAP img, int w, int h)
     img_.bmp = img;
     img_.w   = w;
     img_.h   = h;
+    // モザイクで画素を直接読むので、中身の場所を控える（32bpp・上から下の並びのときだけ）
+    {
+        DIBSECTION ds = {};
+        if (GetObjectW(img, sizeof(ds), &ds) == sizeof(ds) &&
+            ds.dsBm.bmBitsPixel == 32)   // 画像は必ず CreateDib32（上から下の並び）で作られる
+            img_.bits = ds.dsBm.bmBits;
+        else
+            img_.bits = nullptr;   // 想定外の形式ならモザイクは描かない
+    }
 
     if (imgDC_) { SelectObject(imgDC_, imgOld_); DeleteDC(imgDC_); }
     imgDC_  = CreateCompatibleDC(nullptr);
@@ -684,6 +758,9 @@ void Editor::Open(HBITMAP img, int w, int h)
     drawing_ = false;
     erasing_ = false;
     eraserOn_ = false;
+    editIndex_  = -1;
+    movingAnnot_ = false;
+    penEraser_  = false;
     scaleReady_ = false;      // このキャプチャに合わせて倍率を決め直す
     scrollX_ = scrollY_ = 0;
     panning_    = false;
@@ -692,7 +769,8 @@ void Editor::Open(HBITMAP img, int w, int h)
     tool_ = Tool::Pen;   // 開いた直後からそのまま描き始められるようにする
     hover_ = 0;
     savedPath_.clear();
-    frame_ = false;
+    frame_   = false;
+    outside_ = false;   // 既定ではキャプチャの中だけに描ける
     dirty_ = false;
     status_.clear();
 
@@ -976,8 +1054,8 @@ POINT Editor::ClientToImageRaw(POINT pt) const
 POINT Editor::ClientToImage(POINT pt) const
 {
     POINT p = ClientToImageRaw(pt);
-    // 画像の外側まで許可する（負値もありうる）
-    const RECT s = SheetRect();
+    // Outside が入っていれば画像の外側も許可する（負値もありうる）
+    const RECT s = DrawableRect();
     p.x = std::clamp(p.x, s.left, s.right);
     p.y = std::clamp(p.y, s.top,  s.bottom);
     return p;
@@ -995,12 +1073,33 @@ RECT Editor::ImageRectToClient(const RECT& r) const
     return { tl.x, tl.y, br.x, br.y };
 }
 
-// 描ける場所か。画像の外側でも、キャンバス内かつ描画可能範囲なら許可する。
+// 実際に描ける範囲。
+// 通常はキャプチャした範囲（すでに広げてあればその範囲）に限る。
+// Outside を押している間だけ、その外側にも描ける。
+RECT Editor::DrawableRect(int skipIndex) const
+{
+    if (outside_) return SheetRect();
+
+    // 描いている最中のもの（と、動かしている最中のもの）は含めない。
+    // 含めると許容範囲がそのぶん広がり、動かすほど外へにじみ出てしまう。
+    RECT r = { 0, 0, img_.w, img_.h };
+    for (int i = 0; i < (int)annots_.size(); ++i) {
+        if (i == skipIndex) continue;
+        const Annot& an = annots_[i];
+        if (!an.grow || an.tool == Tool::Wipe || an.tool == Tool::Mosaic) continue;
+        RECT e = AnnotExtent(an);
+        UnionRect(&r, &r, &e);
+    }
+    const RECT s = SheetRect();
+    IntersectRect(&r, &r, &s);
+    return r;
+}
+
 bool Editor::InSheet(POINT clientPt) const
 {
     if (!PtInRect(&canvas_, clientPt)) return false;
     const POINT ip = ClientToImageRaw(clientPt);
-    const RECT s = SheetRect();
+    const RECT s = DrawableRect();
     return ip.x >= s.left && ip.x <= s.right && ip.y >= s.top && ip.y <= s.bottom;
 }
 
@@ -1009,13 +1108,15 @@ bool Editor::InSheet(POINT clientPt) const
 RECT Editor::OutputRect() const
 {
     RECT out = { 0, 0, img_.w, img_.h };
+    // 画像を広げるのは Outside オンで作った注釈だけ。
+    // オフで作ったものは端からはみ出しても切り取られ、画像の大きさは変わらない。
     for (const Annot& an : annots_) {
-        if (an.tool == Tool::Wipe) continue;   // 白く塗るだけなので広げる意味がない
+        if (!an.grow || an.tool == Tool::Wipe || an.tool == Tool::Mosaic) continue;
         RECT e = AnnotExtent(an);
         UnionRect(&out, &out, &e);
     }
     // 描いている最中も広がりが見えるようにする
-    if (drawing_ && cur_.tool != Tool::Wipe) {
+    if (drawing_ && cur_.grow && cur_.tool != Tool::Wipe && cur_.tool != Tool::Mosaic) {
         RECT e = AnnotExtent(cur_);
         UnionRect(&out, &out, &e);
     }
@@ -1035,9 +1136,13 @@ RECT Editor::OutputRect() const
 RECT Editor::ContentRect() const
 {
     RECT r = OutputRect();
-    InflateRect(&r, workMargin_, workMargin_);
-    const RECT s = SheetRect();
-    IntersectRect(&r, &r, &s);
+    // 外に描けるときだけ、描くための余白を見せる。
+    // 描けないのに余白があると、使えない空白をスクロールすることになる。
+    if (outside_) {
+        InflateRect(&r, workMargin_, workMargin_);
+        const RECT s = SheetRect();
+        IntersectRect(&r, &r, &s);
+    }
     return r;
 }
 
@@ -1139,19 +1244,23 @@ void Editor::DrawCanvas(HDC dc)
     FrameRect(dc, &outC, eb);
     DeleteObject(eb);
 
-    // 注釈は描画可能範囲の内側だけに描く
-    const RECT drawable = ImageRectToClient(SheetRect());
+    // 保存される範囲の外は描かない（画面と保存結果をそろえる）
+    const RECT drawable = ImageRectToClient(OutputRect());
     SaveDC(dc);
     IntersectClipRect(dc, canvas_.left, canvas_.top, canvas_.right, canvas_.bottom);
     IntersectClipRect(dc, drawable.left, drawable.top, drawable.right, drawable.bottom);
-    for (const Annot& an : annots_) DrawAnnot(dc, an, scale_, dispX_, dispY_);
+    PrepareMosaicSource();
+    for (int i = 0; i < (int)annots_.size(); ++i) {
+        if (i == editIndex_) continue;   // 入力欄と重ねて二重に見せない
+        DrawAnnot(dc, annots_[i], scale_, dispX_, dispY_);
+    }
     if (drawing_) DrawAnnot(dc, cur_, scale_, dispX_, dispY_);
     DrawFrame(dc, scale_, dispX_, dispY_);
     RestoreDC(dc, -1);
 
-    // 消しゴムの当たり範囲
-    if (eraserOn_ && !panning_ && !rzooming_) {
-        const int r = std::max(3, (int)lround(EraserRadius() * scale_));
+    // 消しゴムの当たり範囲・ペンの太さを円で見せる
+    if (eraserOn_ && !panning_ && !rzooming_ && !drawing_) {
+        const int r = std::max(3, (int)lround(CursorRadius() * scale_));
         HPEN   pn = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
         HGDIOBJ op = SelectObject(dc, pn);
         HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -1205,12 +1314,11 @@ void Editor::DrawToolbar(HDC dc)
             (b.id == E_ERASE && tool_ == Tool::EraseStroke) ||
             (b.id == E_DEL   && tool_ == Tool::EraseObject) ||
             (b.id == E_WIPE  && tool_ == Tool::Wipe)        ||
-            (b.id == E_ARROW && tool_ == Tool::Arrow)       ||
-            (b.id == E_BOX    && tool_ == Tool::Rect)    ||
-            (b.id == E_CIRCLE && tool_ == Tool::Ellipse) ||
-            (b.id == E_STAR   && tool_ == Tool::Star)    ||
+            (b.id == E_MOSAIC && tool_ == Tool::Mosaic)     ||
+            (b.id == E_SHAPE && ShapeBtnId(tool_) != 0)     ||
             (b.id == E_TEXT  && tool_ == Tool::Text)
             || (b.id == E_BADGE && tool_ == Tool::Badge)
+            || (b.id == E_OUT   && outside_)
             || (b.id == E_FRAME && frame_);
 
         if (active) {
@@ -1234,7 +1342,22 @@ void Editor::DrawToolbar(HDC dc)
         g.sz = isz;
         g.x  = b.rc.left + (bw - isz) / 2;
         g.y  = tbLabels_ ? (b.rc.top + 5) : (b.rc.top + (bh - isz) / 2);
-        DrawIcon(dc, b.id, g, kUiText);
+        // 図形ボタンは、今選んでいる図形の絵と名前を出す
+        const int iconId = (b.id == E_SHAPE) ? ShapeBtnId(shapeTool_) : b.id;
+        DrawIcon(dc, iconId, g, kUiText);
+        if (b.id == E_SHAPE) {
+            // 右下の小さな三角: ここを押すと図形を選べる
+            const int t = std::max(3, (int)lround(4 * tbScale_));
+            const int cx = b.rc.right - t - 3, cy = b.rc.top + (tbLabels_ ? isz : bh / 2) ;
+            POINT tri[3] = { { cx - t, cy - t / 2 }, { cx + t, cy - t / 2 }, { cx, cy + t / 2 + 1 } };
+            HBRUSH tb = CreateSolidBrush(kUiSubText);
+            HGDIOBJ ob = SelectObject(dc, tb);
+            HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+            Polygon(dc, tri, 3);
+            SelectObject(dc, op);
+            SelectObject(dc, ob);
+            DeleteObject(tb);
+        }
 
         if (tbLabels_) {
             HGDIOBJ of = SelectObject(dc, labelFont_);
@@ -1243,6 +1366,7 @@ void Editor::DrawToolbar(HDC dc)
             const wchar_t* label = L"";
             for (int i = 0; i < kBtnCount; ++i)
                 if (kBtnDefs[i].id == b.id) { label = kBtnDefs[i].label; break; }
+            if (b.id == E_SHAPE) label = ShapeLabel(shapeTool_);
             DrawTextW(dc, label, -1, &tr, DT_CENTER | DT_SINGLELINE | DT_TOP);
             SelectObject(dc, of);
         }
@@ -1402,12 +1526,20 @@ void Editor::OnButton(int id)
     case E_ERASE: tool_ = (tool_ == Tool::EraseStroke) ? Tool::None : Tool::EraseStroke; break;
     case E_DEL:   tool_ = (tool_ == Tool::EraseObject) ? Tool::None : Tool::EraseObject; break;
     case E_WIPE:  tool_ = (tool_ == Tool::Wipe)        ? Tool::None : Tool::Wipe;        break;
-    case E_ARROW: tool_ = (tool_ == Tool::Arrow)       ? Tool::None : Tool::Arrow;       break;
-    case E_BOX:    tool_ = (tool_ == Tool::Rect)    ? Tool::None : Tool::Rect;    break;
-    case E_CIRCLE: tool_ = (tool_ == Tool::Ellipse) ? Tool::None : Tool::Ellipse; break;
-    case E_STAR:   tool_ = (tool_ == Tool::Star)    ? Tool::None : Tool::Star;    break;
+    case E_MOSAIC: tool_ = (tool_ == Tool::Mosaic)     ? Tool::None : Tool::Mosaic;      break;
+    case E_ARROW:  tool_ = shapeTool_ = Tool::Arrow;   break;
+    case E_BOX:    tool_ = shapeTool_ = Tool::Rect;    break;
+    case E_CIRCLE: tool_ = shapeTool_ = Tool::Ellipse; break;
+    case E_STAR:   tool_ = shapeTool_ = Tool::Star;    break;
     case E_TEXT:  tool_ = (tool_ == Tool::Text)        ? Tool::None : Tool::Text;        break;
     case E_BADGE: tool_ = (tool_ == Tool::Badge)       ? Tool::None : Tool::Badge;       break;
+    case E_OUT:
+        outside_ = !outside_;
+        SetStatus(outside_ ? L"You can now draw outside the capture - the image grows"
+                           : L"Drawing is limited to the captured area");
+        Layout();                              // 描ける余白の分だけ表示範囲が変わる
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
     case E_FRAME:
         frame_ = !frame_;
         dirty_ = true;
@@ -1420,6 +1552,7 @@ void Editor::OnButton(int id)
     case E_SAVE:   DoSave();   return;
     case E_SAVEAS: DoSaveAs(); return;
     case E_COPY: DoCopy(); return;
+    case E_CLOSE: PostMessageW(hwnd_, WM_CLOSE, 0, 0); return;
     case E_FIT:  ResetView(); return;
     case E_ZOOM100: {
         const POINT c = { (canvas_.left + canvas_.right) / 2,
@@ -1438,6 +1571,37 @@ void Editor::OnButton(int id)
 
     RECT bar = { 0, 0, 4096, tbH_ };
     InvalidateRect(hwnd_, &bar, FALSE);
+}
+
+// 図形ボタン。本体を押すと前回の図形をそのまま選び、
+// 右側（三角の部分）か、すでに選んでいる状態で押すと図形の一覧を出す。
+void Editor::OnShapeButton(POINT pt)
+{
+    const EBtn* hit = nullptr;
+    for (const EBtn& b : btns_) if (b.id == E_SHAPE) { hit = &b; break; }
+    if (!hit) return;
+
+    const int w = (int)(hit->rc.right - hit->rc.left);
+    const bool arrowArea = pt.x >= hit->rc.right - w * 35 / 100;
+    if (!arrowArea && tool_ != shapeTool_) {
+        OnButton(ShapeBtnId(shapeTool_));
+        return;
+    }
+
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, E_ARROW,  L"Arrow");
+    AppendMenuW(menu, MF_STRING, E_BOX,    L"Box");
+    AppendMenuW(menu, MF_STRING, E_CIRCLE, L"Circle");
+    AppendMenuW(menu, MF_STRING, E_STAR,   L"Star");
+    CheckMenuRadioItem(menu, E_ARROW, E_STAR, ShapeBtnId(shapeTool_), MF_BYCOMMAND);
+
+    POINT sp = { hit->rc.left, hit->rc.bottom };
+    ClientToScreen(hwnd_, &sp);
+    const int cmd = (int)TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+                                        sp.x, sp.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+    if (cmd) OnButton(cmd);
 }
 
 // 右クリックメニュー。ツールバーと同じ項目をその場で選べるようにする。
@@ -1467,6 +1631,7 @@ void Editor::ShowContextMenu(POINT clientPt)
     add(E_ERASE,  L"Eraser", tool_ == Tool::EraseStroke);
     add(E_DEL,    L"Delete", tool_ == Tool::EraseObject);
     add(E_WIPE,   L"Wipe image", tool_ == Tool::Wipe);
+    add(E_MOSAIC, L"Mosaic", tool_ == Tool::Mosaic);
     sep();
 
     // 色（ツールバーの見本と同じ 8 色）
@@ -1483,6 +1648,7 @@ void Editor::ShowContextMenu(POINT clientPt)
         AppendMenuW(menu, MF_POPUP, (UINT_PTR)colors, L"Color");
     }
 
+    add(E_OUT,   L"Draw outside the capture", outside_);
     add(E_FRAME, L"Frame around the image", frame_);
     add(E_UNDO, L"Undo\tCtrl+Z", false, !history_.empty());
     add(E_REDO, L"Redo\tCtrl+Y", false, !redo_.empty());
@@ -1494,6 +1660,8 @@ void Editor::ShowContextMenu(POINT clientPt)
     add(E_COPY,   L"Copy\tCtrl+C");
     add(E_SAVE,   L"Save\tCtrl+S");
     add(E_SAVEAS, L"Save As...\tCtrl+Shift+S");
+    sep();
+    add(E_CLOSE,  L"Close window\tCtrl+W");
 
     POINT sp = clientPt;
     ClientToScreen(hwnd_, &sp);
@@ -1532,6 +1700,7 @@ bool Editor::BuildBitmap(Dib& out)
     const int offY = -r.top;
 
     BitBlt(dc, offX, offY, img_.w, img_.h, imgDC_, 0, 0, SRCCOPY);
+    PrepareMosaicSource();
     for (const Annot& an : annots_) DrawAnnot(dc, an, 1.0, offX, offY);
     DrawFrame(dc, 1.0, offX, offY);
 
@@ -1675,9 +1844,16 @@ void Editor::PushHistory()
     redo_.clear();   // 新しい操作をしたら、やり直せる先は無くなる
 }
 
+// 描いている・動かしている・入力している途中は受け付けない。
+// 途中で中身を入れ替えると、操作中の番号が別の注釈を指してしまうため。
+bool Editor::Busy() const
+{
+    return movingAnnot_ || drawing_ || erasing_ || edit_ != nullptr;
+}
+
 void Editor::Undo()
 {
-    if (history_.empty()) return;
+    if (Busy() || history_.empty()) return;
     redo_.push_back(annots_);
     annots_ = history_.back();
     history_.pop_back();
@@ -1689,7 +1865,7 @@ void Editor::Undo()
 
 void Editor::Redo()
 {
-    if (redo_.empty()) return;
+    if (Busy() || redo_.empty()) return;
     history_.push_back(annots_);
     annots_ = redo_.back();
     redo_.pop_back();
@@ -1737,6 +1913,46 @@ void Editor::DrawFrame(HDC dc, double scale, int offX, int offY)
     SelectObject(dc, ob);
     SelectObject(dc, op);
     DeleteObject(pen);
+}
+
+// ペンの「消しゴム」状態に合わせてツールを切り替える。
+// Windows Ink のペンは、消しゴム側（またはドライバーで割り当てた切り替えボタン）を
+// 使うと PEN_FLAG_INVERTED / PEN_FLAG_ERASER が立つ。Snipping Tool と同じ挙動にする。
+void Editor::SetPenEraser(bool on)
+{
+    if (on == penEraser_) return;
+    // 描いている途中で切り替えると線が宙に浮くので、離してから反映する
+    if (drawing_ || erasing_ || movingAnnot_ || panning_ || edit_) return;
+
+    if (on) {
+        // もともと Eraser を選んでいたなら、戻すときも Eraser のままにする
+        penRestore_ = (tool_ != Tool::EraseStroke);
+        if (penRestore_) toolBeforeEraser_ = tool_;
+        tool_ = Tool::EraseStroke;
+        SetStatus(L"Pen eraser");
+    } else if (penRestore_ && tool_ == Tool::EraseStroke) {
+        tool_ = toolBeforeEraser_;
+        SetStatus(L"Pen");
+    }
+    HideCursorCircle();
+    penEraser_ = on;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// E キー: 消しゴムと直前のツールを行き来する（ボタンにキーを割り当てた場合用）
+void Editor::ToggleEraser()
+{
+    HideCursorCircle();
+    if (drawing_ || erasing_ || movingAnnot_ || panning_) return;
+    if (tool_ == Tool::EraseStroke) {
+        tool_ = (toolBeforeEraser_ == Tool::EraseStroke) ? Tool::Pen : toolBeforeEraser_;
+        SetStatus(L"Pen");
+    } else {
+        toolBeforeEraser_ = tool_;
+        tool_ = Tool::EraseStroke;
+        SetStatus(L"Eraser");
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 double Editor::EraserRadius() const
@@ -1788,6 +2004,53 @@ void Editor::ApplyErase(POINT ip)
     }
 }
 
+// 今届いているマウスメッセージがペンから来たものか。
+// Windows はペンやタッチから作ったマウスメッセージに印を付けている。
+static bool MouseFromPen()
+{
+    const LPARAM info = GetMessageExtraInfo();
+    // 0x80 が立っているのはタッチ。ペンだけを対象にする
+    return (info & 0xFFFFFF00) == 0xFF515700 && (info & 0x80) == 0;
+}
+
+// 軌跡に点を足す。筆圧・傾き付きの線なら、その時点の値も一緒に記録する。
+// 値は細かく揺れるので、直前の値と混ぜてなめらかにする。
+void Editor::AddStrokePoint(POINT ip)
+{
+    cur_.pts.push_back(ip);
+
+    if (strokePressure_) {
+        double p = std::clamp(penPressure_, 0.0, 1.0);
+        // 効き方の調整（config.ini の [pen] pressureCurve）
+        if (cfg_ && cfg_->pressureCurve != 1.0) p = std::pow(p, cfg_->pressureCurve);
+        if (!cur_.prs.empty()) p = 0.6 * (cur_.prs.back() / 65535.0) + 0.4 * p;
+        cur_.prs.push_back((WORD)lround(p * 65535.0));   // 16 ビットのまま保持
+    }
+    if (strokeTilt_) {
+        double t = std::clamp(penTilt_, 0.0, 90.0);
+        if (!cur_.tlt.empty()) t = 0.6 * cur_.tlt.back() + 0.4 * t;
+        cur_.tlt.push_back((BYTE)lround(t));
+    }
+}
+
+void Editor::FlattenStrokePressure()
+{
+    if (strokePressure_ && !cur_.prs.empty()) {
+        long long sum = 0;
+        for (WORD v : cur_.prs) sum += v;
+        cur_.prs.assign(cur_.pts.size(), (WORD)(sum / (long long)cur_.prs.size()));
+    } else {
+        cur_.prs.clear();
+    }
+    if (strokeTilt_ && !cur_.tlt.empty()) {
+        int sum = 0;
+        for (BYTE v : cur_.tlt) sum += v;
+        cur_.tlt.assign(cur_.pts.size(), (BYTE)(sum / (int)cur_.tlt.size()));
+    } else {
+        cur_.tlt.clear();
+    }
+}
+
 // 描いている途中の軌跡を、始点から現在位置までの直線に置き換える
 void Editor::StraightenStroke()
 {
@@ -1801,16 +2064,85 @@ void Editor::StraightenStroke()
     cur_.pts.clear();
     cur_.pts.push_back(strokeStart_);
     cur_.pts.push_back(strokeLast_);
+    FlattenStrokePressure();   // 直線は太さをそろえる
 
     KillTimer(hwnd_, TIMER_STRAIGHTEN);
     InvalidateRect(hwnd_, &canvas_, FALSE);
     SetStatus(L"Straightened - drag to adjust, release to place");
 }
 
+// モザイクの元にする画像を用意する。
+// Wipe で白く消した場所は白として扱う。元の画像のまま平均すると、
+// 消したはずの中身の色がモザイク越しに出てきてしまうため。
+void Editor::PrepareMosaicSource()
+{
+    bool hasMosaic = drawing_ && cur_.tool == Tool::Mosaic;
+    bool hasWipe   = false;
+    for (const Annot& an : annots_) {
+        if (an.tool == Tool::Mosaic) hasMosaic = true;
+        if (an.tool == Tool::Wipe)   hasWipe   = true;
+    }
+    if (!hasMosaic || !hasWipe || !img_.bits || !imgDC_) {
+        SetMosaicSource(img_.bits, img_.w, img_.h);
+        return;
+    }
+
+    if (!mosaicSrc_.Valid() || mosaicSrc_.w != img_.w || mosaicSrc_.h != img_.h) {
+        mosaicSrc_.Reset();
+        if (!CreateDib32(img_.w, img_.h, mosaicSrc_)) {
+            SetMosaicSource(nullptr, 0, 0);   // 作れなければ描かない（消した中身を出さない）
+            return;
+        }
+    }
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) { SetMosaicSource(nullptr, 0, 0); return; }
+    HGDIOBJ old = SelectObject(dc, mosaicSrc_.bmp);
+    BitBlt(dc, 0, 0, img_.w, img_.h, imgDC_, 0, 0, SRCCOPY);
+    for (const Annot& an : annots_)
+        if (an.tool == Tool::Wipe) DrawAnnot(dc, an, 1.0, 0, 0);
+    GdiFlush();
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    SetMosaicSource(mosaicSrc_.bits, mosaicSrc_.w, mosaicSrc_.h);
+}
+
+// 動かし終わったときの確定処理。
+// 離したとき（allowEdit = true）と、つかみが外れたときの両方から呼ぶ。
+void Editor::FinishMove(bool allowEdit)
+{
+    movingAnnot_ = false;
+    if (GetCapture() == hwnd_) ReleaseCapture();   // 中で WM_CAPTURECHANGED が来ても、もう何もしない
+
+    if (moveMoved_) {
+        dirty_ = true;
+        Layout();                    // 動かした先に合わせて表示範囲を直す
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        SyncClipboard();
+    } else if (allowEdit && moveIndex_ >= 0 && moveIndex_ < (int)annots_.size() &&
+               annots_[moveIndex_].tool == Tool::Text) {
+        BeginTextEdit(moveIndex_);   // 文字は、動かさずに離したら中身を直す
+    }
+}
+
+void Editor::HideCursorCircle()
+{
+    if (!eraserOn_) return;
+    InvalidateEraserCursor();
+    eraserOn_ = false;
+}
+
+// カーソルに出す円の半径（画像座標）。消しゴムは消える範囲、ペンは線の太さ。
+double Editor::CursorRadius() const
+{
+    if (IsEraser(tool_)) return EraserRadius();
+    if (IsStrokeTool(tool_) && cfg_) return std::max(1.0, EffectiveWidth(cfg_->penWidth, tool_) / 2.0);
+    return 0.0;
+}
+
 void Editor::InvalidateEraserCursor()
 {
     if (!eraserOn_) return;
-    const int r = (int)lround(EraserRadius() * scale_) + 3;
+    const int r = std::max(3, (int)lround(CursorRadius() * scale_)) + 3;
     RECT c = { eraserPt_.x - r, eraserPt_.y - r, eraserPt_.x + r, eraserPt_.y + r };
     InvalidateRect(hwnd_, &c, FALSE);
 }
@@ -1859,12 +2191,11 @@ void Editor::ResetView()
 //  テキスト入力
 // =============================================================
 
-void Editor::BeginText(POINT clientPt)
+// 入力欄を出す共通処理。新規も編集も同じ箱を使う。
+void Editor::OpenTextBox(POINT clientPt, int sizePx, const wchar_t* initial)
 {
-    CancelText();
-
     editClientPt_ = clientPt;
-    const int h = std::max(18, (int)lround(cfg_->textSize * scale_)) + 12;
+    const int h = std::max(18, (int)lround(sizePx * scale_)) + 12;
     int w = (int)(ImageRectToClient(SheetRect()).right - clientPt.x);
     w = std::clamp(w, 140, 420);
 
@@ -1875,12 +2206,68 @@ void Editor::BeginText(POINT clientPt)
     if (!edit_) return;
 
     if (editFont_) DeleteObject(editFont_);
-    const int fh = std::max(10, (int)lround(cfg_->textSize * scale_));
+    const int fh = std::max(10, (int)lround(sizePx * scale_));
     editFont_ = MakeAnnotFont(fh);
     SendMessageW(edit_, WM_SETFONT, (WPARAM)editFont_, TRUE);
     SetWindowSubclass(edit_, EditProc, 1, (DWORD_PTR)this);
+
+    if (initial && *initial) {
+        SetWindowTextW(edit_, initial);
+        SendMessageW(edit_, EM_SETSEL, 0, -1);   // すぐ打ち直せるよう全選択
+    }
     SetFocus(edit_);
+}
+
+void Editor::BeginText(POINT clientPt)
+{
+    CancelText();
+    OpenTextBox(clientPt, cfg_->textSize, nullptr);
+    editIndex_ = -1;
     SetStatus(L"Type the text, then press Enter");
+}
+
+// すでに置いたテキストを直す。文字が元の位置に重なるよう、枠の分だけ戻す。
+void Editor::BeginTextEdit(int index)
+{
+    if (index < 0 || index >= (int)annots_.size()) return;
+    if (annots_[index].tool != Tool::Text) return;
+
+    CancelText();
+    const Annot& an = annots_[index];
+    POINT c = ImageToClient(an.a);
+    c.x -= 3;
+    c.y -= 3;
+
+    OpenTextBox(c, an.size, an.text.c_str());
+    if (!edit_) return;
+    editIndex_ = index;
+    InvalidateRect(hwnd_, &canvas_, FALSE);   // 元の文字は隠して二重に見せない
+    SetStatus(L"Edit the text, then press Enter (empty deletes it)");
+}
+
+// 手のひらでつかめる注釈（手前から探す）。
+// Wipe は画像の一部として扱うのでつかまない（白い帯が動いてしまうため）。
+int Editor::GrabHitIndex(POINT clientPt) const
+{
+    if (!PtInRect(&canvas_, clientPt)) return -1;
+    const POINT ip = ClientToImageRaw(clientPt);
+    for (int i = (int)annots_.size() - 1; i >= 0; --i) {
+        const Tool t = annots_[i].tool;
+        const bool grabbable = t == Tool::Text || t == Tool::Badge || t == Tool::Arrow ||
+                               t == Tool::Rect || t == Tool::Ellipse || t == Tool::Star;
+        // モザイクはつかまない。スクロールのつもりでずらすと、隠した中身が見えてしまう
+        if (grabbable && AnnotHitTest(annots_[i], ip, 3.0)) return i;
+    }
+    return -1;
+}
+
+int Editor::TextHitIndex(POINT clientPt) const
+{
+    if (!PtInRect(&canvas_, clientPt)) return -1;
+    const POINT ip = ClientToImageRaw(clientPt);
+    for (int i = (int)annots_.size() - 1; i >= 0; --i)
+        if (annots_[i].tool == Tool::Text && AnnotHitTest(annots_[i], ip, 2.0)) return i;
+    return -1;
 }
 
 void Editor::CommitText()
@@ -1894,11 +2281,27 @@ void Editor::CommitText()
     DestroyWindow(edit_);
     edit_ = nullptr;
 
-    const bool added = (buf[0] != L'\0');
-    if (added) {
+    const int idx = editIndex_;
+    editIndex_ = -1;
+    bool changed = false;
+
+    if (idx >= 0 && idx < (int)annots_.size()) {
+        // 既存のテキストを直した
+        if (annots_[idx].text != buf) {
+            PushHistory();
+            if (buf[0]) {
+                annots_[idx].text = buf;
+                MeasureAnnotText(annots_[idx]);
+            } else {
+                annots_.erase(annots_.begin() + idx);   // 空にしたら消す
+            }
+            changed = true;
+        }
+    } else if (buf[0]) {
         PushHistory();
         Annot an;
         an.tool  = Tool::Text;
+        an.grow  = outside_;   // オフで置いた文字は画像を広げない
         an.a     = ClientToImage({ editClientPt_.x + 3, editClientPt_.y + 3 });
         an.b     = an.a;
         an.color = cfg_->penColor;
@@ -1907,13 +2310,16 @@ void Editor::CommitText()
         an.text  = buf;
         MeasureAnnotText(an);      // 出力範囲を正確に出すため実寸を測っておく
         annots_.push_back(an);
-        dirty_ = true;
+        changed = true;
     }
 
-    if (added) Layout();                         // 文字の分だけ表示範囲を広げる
+    if (changed) {
+        dirty_ = true;
+        Layout();                                // 文字の分だけ表示範囲が変わる
+    }
     InvalidateRect(hwnd_, nullptr, FALSE);
     SetFocus(hwnd_);
-    if (added) SyncClipboard();
+    if (changed) SyncClipboard();
 }
 
 void Editor::CancelText()
@@ -1922,6 +2328,7 @@ void Editor::CancelText()
     RemoveWindowSubclass(edit_, EditProc, 1);
     DestroyWindow(edit_);
     edit_ = nullptr;
+    editIndex_ = -1;
     if (hwnd_) {
         InvalidateRect(hwnd_, nullptr, FALSE);
         SetFocus(hwnd_);
@@ -1976,6 +2383,40 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
 
+    // ペン入力。ここで消しゴム状態だけ読み取り、処理自体は既定に任せる
+    // （DefWindowProc がいつものマウスメッセージに変換して送ってくれる）。
+    case WM_POINTERLEAVE: {
+        // ペンを画面から離したら、消しゴムに切り替えていた状態を戻す
+        POINTER_INPUT_TYPE type = PT_POINTER;
+        if (GetPointerType(GET_POINTERID_WPARAM(wp), &type) && type == PT_PEN)
+            SetPenEraser(false);
+        break;
+    }
+
+    case WM_POINTERENTER:
+    case WM_POINTERDOWN:
+    case WM_POINTERUPDATE: {
+        const UINT32 id = GET_POINTERID_WPARAM(wp);
+        POINTER_INPUT_TYPE type = PT_POINTER;
+        if (GetPointerType(id, &type) && type == PT_PEN) {
+            POINTER_PEN_INFO pi = {};
+            if (GetPointerPenInfo(id, &pi)) {
+                SetPenEraser((pi.penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER)) != 0);
+                // 筆圧は 0〜1024。対応していないペンでは -1 のままにする
+                penPressure_ = (pi.penMask & PEN_MASK_PRESSURE) ? pi.pressure / 1024.0 : -1.0;
+                // 傾きは X・Y 方向それぞれ -90〜90 度。寝かせた角度の大きさだけを使う
+                if (pi.penMask & (PEN_MASK_TILT_X | PEN_MASK_TILT_Y)) {
+                    const double tx = (pi.penMask & PEN_MASK_TILT_X) ? pi.tiltX : 0;
+                    const double ty = (pi.penMask & PEN_MASK_TILT_Y) ? pi.tiltY : 0;
+                    penTilt_ = std::min(90.0, std::sqrt(tx * tx + ty * ty));
+                } else {
+                    penTilt_ = -1.0;
+                }
+            }
+        }
+        break;
+    }
+
     case WM_APP_TEXT_COMMIT: CommitText(); return 0;
     case WM_APP_TEXT_CANCEL: CancelText(); return 0;
 
@@ -2006,10 +2447,24 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
             SetPenWidthFromX(pt.x);
             return 0;
         }
+        if (id == E_SHAPE) { OnShapeButton(pt); return 0; }
         if (id) { OnButton(id); return 0; }
 
-        // 手のひら: 左ドラッグで表示位置を動かす（中ボタンと同じ動き）
+        // 手のひら: テキストの上ならそれをつかむ。何も無ければ表示位置を動かす。
         if (tool_ == Tool::Hand && PtInRect(&canvas_, pt)) {
+            const int ti = GrabHitIndex(pt);
+            if (ti >= 0) {
+                movingAnnot_ = true;
+                moveMoved_  = false;
+                moveIndex_  = ti;
+                moveStart_  = ClientToImageRaw(pt);
+                moveOrig_   = annots_[ti];
+                SetCapture(hwnd_);
+                SetStatus(annots_[ti].tool == Tool::Text
+                          ? L"Drag to move - release without moving to edit"
+                          : L"Drag to move");
+                return 0;
+            }
             panning_  = true;
             panStart_ = pt;
             panBaseX_ = scrollX_;
@@ -2033,6 +2488,7 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
             PushHistory();
             Annot an;
             an.tool  = Tool::Badge;
+            an.grow  = outside_;
             an.a     = ClientToImage(pt);
             an.b     = an.a;
             an.color = cfg_->penColor;
@@ -2049,12 +2505,16 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
         // 画像の外側の余白にも描ける
         if (tool_ != Tool::None && InSheet(pt)) {
             if (tool_ == Tool::Text) {
-                BeginText(pt);
+                // 置いてある文字の上なら、新しく作らずにそれを直す
+                const int ti = TextHitIndex(pt);
+                if (ti >= 0) BeginTextEdit(ti);
+                else         BeginText(pt);
                 return 0;
             }
             PushHistory();
             cur_ = Annot{};
             cur_.tool  = tool_;
+            cur_.grow  = outside_;
             // 消しゴムはパレットの色ではなく、常に画像の外と同じ白で塗る
             cur_.color = (tool_ == Tool::Wipe) ? kWipeColor : cfg_->penColor;
             cur_.width = cfg_->penWidth;
@@ -2063,7 +2523,12 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
             cur_.a = ip;
             cur_.b = ip;
             if (IsStrokeTool(tool_)) {
-                cur_.pts.push_back(ip);
+                if (eraserOn_) { InvalidateEraserCursor(); eraserOn_ = false; }   // 描く間は円を消す
+                // ペンで描いたときだけ筆圧を使う（マウスでは一定の太さ）
+                const bool pen  = (tool_ == Tool::Pen) && MouseFromPen();
+                strokePressure_ = pen && penPressure_ >= 0.0;
+                strokeTilt_     = pen && penTilt_ >= 0.0;
+                AddStrokePoint(ip);
                 // 長押しで直線に補正するための計測を始める
                 strokeStraight_ = false;
                 strokeStart_    = ip;
@@ -2088,6 +2553,39 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
 
         if (sliderDrag_) {
             SetPenWidthFromX(pt.x);
+            return 0;
+        }
+
+        if (movingAnnot_) {
+            if (moveIndex_ < 0 || moveIndex_ >= (int)annots_.size()) {
+                movingAnnot_ = false;
+                if (GetCapture() == hwnd_) ReleaseCapture();
+                return 0;
+            }
+            const POINT ip = ClientToImageRaw(pt);
+            const int dx = ip.x - moveStart_.x, dy = ip.y - moveStart_.y;
+            if (!moveMoved_) {
+                if (dx * dx + dy * dy < 9) return 0;   // 手ぶれで動かさない
+                PushHistory();                         // 動かす直前に控える
+                moveMoved_ = true;
+            }
+            // 描ける範囲からはみ出さない量に抑える
+            const RECT d = DrawableRect(moveIndex_);
+            const RECT e = AnnotExtent(moveOrig_);
+            const LONG loX = d.left - e.left, hiX = std::max(loX, d.right  - e.right);
+            const LONG loY = d.top  - e.top,  hiY = std::max(loY, d.bottom - e.bottom);
+            const LONG mx = std::clamp((LONG)dx, loX, hiX);
+            const LONG my = std::clamp((LONG)dy, loY, hiY);
+
+            // つかんだ時点の形から、位置だけずらす（消し跡の穴も一緒に）
+            Annot an = moveOrig_;
+            an.a.x += mx; an.a.y += my;
+            an.b.x += mx; an.b.y += my;
+            for (POINT& q : an.pts) { q.x += mx; q.y += my; }
+            for (Hole& h : an.holes) { h.c.x += mx; h.c.y += my; }
+            an.grow = outside_;   // 動かした先で広げてよいかは今の設定に従う
+            annots_[moveIndex_] = std::move(an);
+            InvalidateRect(hwnd_, &canvas_, FALSE);
             return 0;
         }
 
@@ -2124,6 +2622,13 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
         }
         if (eraserOn_) { InvalidateEraserCursor(); eraserOn_ = false; }
 
+        // ペン・蛍光ペン・Wipe は、描く前に太さを円で見せる
+        if (!drawing_ && IsStrokeTool(tool_) && PtInRect(&canvas_, pt)) {
+            eraserPt_ = pt;
+            eraserOn_ = InSheet(pt);
+            InvalidateEraserCursor();
+        }
+
         if (drawing_) {
             const POINT ip = ClientToImage(pt);
 
@@ -2139,6 +2644,8 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
                     cur_.pts.clear();
                     cur_.pts.push_back(strokeStart_);
                     cur_.pts.push_back(ip);
+                    if (!cur_.prs.empty()) cur_.prs.assign(2, cur_.prs.front());
+                    if (!cur_.tlt.empty()) cur_.tlt.assign(2, cur_.tlt.front());
                     InvalidateRect(hwnd_, &canvas_, FALSE);
                     return 0;
                 }
@@ -2149,7 +2656,7 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
                     strokeLast_ = ip;
                     // 動いたので「静止」の計測をやり直す
                     SetTimer(hwnd_, TIMER_STRAIGHTEN, kStraightenMs, nullptr);
-                    cur_.pts.push_back(ip);
+                    AddStrokePoint(ip);
                     if (outside) {
                         InvalidateRect(hwnd_, &canvas_, FALSE);
                     } else {
@@ -2157,7 +2664,7 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
                         POINT c2 = ImageToClient(ip);
                         RECT r = { std::min(c1.x, c2.x), std::min(c1.y, c2.y),
                                    std::max(c1.x, c2.x), std::max(c1.y, c2.y) };
-                        const int m = (int)lround(cur_.width * scale_) + 8;
+                        const int m = (int)lround(MaxStrokeWidth(cur_) * scale_) + 8;   // 筆圧で太くなる分も含める
                         InflateRect(&r, m, m);
                         InvalidateRect(hwnd_, &r, FALSE);
                     }
@@ -2191,6 +2698,10 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_LBUTTONUP: {
+        if (movingAnnot_) {
+            FinishMove(true);
+            return 0;
+        }
         if (panning_) {          // 手のひらツールでの移動を終える
             panning_ = false;
             if (GetCapture() == hwnd_) ReleaseCapture();
@@ -2362,8 +2873,9 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
     // 取り消し（Alt+Tab など）で掴んだままにならないようにする
     case WM_CAPTURECHANGED:
         if ((HWND)lp != hwnd_) {
-            rzooming_ = false;
-            panning_  = false;
+            rzooming_   = false;
+            panning_    = false;
+            if (movingAnnot_) FinishMove(false);   // 動かした分は確定させる（編集には入らない）
         }
         return 0;
 
@@ -2382,8 +2894,16 @@ LRESULT Editor::WndProc(UINT msg, WPARAM wp, LPARAM lp)
             else if (ctrl)     DoSave();     // Ctrl+S: 上書き保存
             return 0;
         case 'N': if (ctrl && onNewCapture) onNewCapture(this); return 0;
+        case 'W':
+            // Ctrl+W: このウィンドウを閉じる（自動保存は WM_CLOSE 側で行う）
+            if (ctrl) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+            return 0;
         case '0': if (ctrl) ResetView(); return 0;
+        case 'E':
+            if (!ctrl && !(lp & 0x40000000)) ToggleEraser();   // 押しっぱなしの繰り返しは無視
+            return 0;
         case VK_ESCAPE:
+            HideCursorCircle();
             if (tool_ != Tool::None) {
                 tool_ = Tool::None;
                 RECT bar = { 0, 0, 4096, tbH_ };

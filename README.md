@@ -30,7 +30,7 @@ FastShot はこの手順を丸ごと消しています。
 
 `dist/FastShot.exe` をそのまま Windows にコピーするだけで動きます。インストーラも .NET も Visual C++ 再頒布可能パッケージも不要です。
 
-- 依存しているのは Windows 標準 DLL のみ（`user32` / `gdi32` / `shell32` / `ole32` / `comctl32` / UCRT）
+- 依存しているのは Windows 標準 DLL のみ（`user32` / `gdi32` / `gdiplus` / `shell32` / `ole32` / `comctl32` / UCRT）。`gdiplus` は筆圧の線を描くときだけ、システムフォルダから読み込む
 - MinGW ランタイム DLL は静的リンク済みなので同梱不要
 - 対象は **Windows 10 以降の 64bit**（UCRT が OS 同梱のため）
 

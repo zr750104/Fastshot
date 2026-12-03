@@ -24,6 +24,9 @@ struct Config {
     COLORREF     penColor   = RGB(255, 60, 60);      // 注釈の色
     int          penWidth   = 3;                     // 注釈の線幅
     int          textSize   = 20;                    // 注釈テキストの文字サイズ(px)
+    // 筆圧の効き方。1.0 で筆圧どおり。
+    // 1 より小さいと軽い筆圧でも太くなり（柔らかい）、大きいと強く押さないと太くならない（硬い）。
+    double       pressureCurve = 1.0;
 };
 
 std::wstring GetAppDataDir();

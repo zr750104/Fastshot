@@ -14,7 +14,7 @@
 #pragma once
 #include "common.h"
 
-#define FASTSHOT_VERSION L"1.2.0"
+#define FASTSHOT_VERSION L"1.3.0"
 
 struct UpdateInfo {
     std::wstring version;   // 配布側のバージョン

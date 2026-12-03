@@ -21,7 +21,8 @@ BASE_ARGS="/std:c++17 /EHsc /utf-8 /DUNICODE /D_UNICODE /c"
 EXTRA_ARGS="${1:-/W4}"
 
 cd "$(dirname "$0")/.." || exit 1
-WORK="$(mktemp -d)"
+# macOS の mktemp -d は TMPDIR を無視することがあるので、置き場所を明示する
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/fastshot-check.XXXXXX")" || exit 1
 trap 'rm -rf "$WORK"' EXIT
 
 # --- ローカルヘッダを再帰展開して 1 翻訳単位にする ---------

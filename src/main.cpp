@@ -35,6 +35,8 @@
 enum {
     IDM_CAPTURE = 1,
     IDM_CAPTURE_FREE,
+    IDM_CAPTURE_3S,      // 3 秒後に撮る
+    IDM_CAPTURE_5S,      // 5 秒後に撮る
     IDM_OPENDIR,
     IDM_CHOOSEDIR,
     IDM_HOTKEY,
@@ -56,6 +58,7 @@ static HINSTANCE       g_inst = nullptr;
 static HWND            g_hwnd = nullptr;
 static Config          g_cfg;
 static Overlay         g_overlay;
+static const UINT_PTR  TIMER_DELAYED_CAPTURE = 1;   // 遅延キャプチャの待ち時間
 static NOTIFYICONDATAW g_nid = {};
 static UINT            g_taskbarCreated = 0;
 
@@ -341,6 +344,8 @@ static void ShowTrayMenu()
     std::wstring cap = L"New capture (rectangle)\t" + HotkeyToString(g_cfg.hotkeyMods, g_cfg.hotkeyVk);
     AppendMenuW(menu, MF_STRING, IDM_CAPTURE,      cap.c_str());
     AppendMenuW(menu, MF_STRING, IDM_CAPTURE_FREE, L"New capture (freehand)");
+    AppendMenuW(menu, MF_STRING, IDM_CAPTURE_3S,   L"Capture in 3 seconds");
+    AppendMenuW(menu, MF_STRING, IDM_CAPTURE_5S,   L"Capture in 5 seconds");
     AppendMenuW(menu, MF_STRING, IDM_HOTKEY,  L"Change shortcut...");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
@@ -437,6 +442,13 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     switch (msg) {
+    case WM_TIMER:
+        if (wp == TIMER_DELAYED_CAPTURE) {
+            KillTimer(g_hwnd, TIMER_DELAYED_CAPTURE);
+            StartCapture();
+        }
+        return 0;
+
     case WM_HOTKEY:
         if (wp == HOTKEY_CAPTURE) StartCapture();
         return 0;
@@ -475,6 +487,15 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case IDM_CAPTURE:
             StartCapture();
             break;
+        case IDM_CAPTURE_3S:
+        case IDM_CAPTURE_5S: {
+            // 少し待ってから撮る。その間に右クリックメニューなどを開いておける。
+            // 画面は選択画面を出す前に撮るので、開いたメニューもそのまま写る。
+            const bool five = (LOWORD(wp) == IDM_CAPTURE_5S);
+            // 通知は出さない（数秒残るので、撮った画像に写り込んでしまう）
+            SetTimer(g_hwnd, TIMER_DELAYED_CAPTURE, five ? 5000 : 3000, nullptr);
+            break;
+        }
         case IDM_CAPTURE_FREE:
             StartCapture(nullptr, Overlay::Mode::Free);
             break;
